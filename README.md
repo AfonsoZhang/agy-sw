@@ -1,0 +1,80 @@
+# agy-sw
+
+[简体中文](README.zh-CN.md)
+
+Keep multiple Antigravity CLI logins on one computer and switch without signing out.
+`agy-sw` is an independent, auditable Python 3.10+ tool with zero runtime dependencies.
+Switching works offline. Interactive sign-in runs Google's official `agy` client.
+
+## Install
+
+Install from the repository with either command, or use `python -m pip install .` from a checkout.
+
+```sh
+pipx install git+https://github.com/AfonsoZhang/agy-sw.git
+uv tool install git+https://github.com/AfonsoZhang/agy-sw.git
+```
+
+For a single Python file on macOS, Linux or WSL, download the release asset into a directory on your PATH.
+
+```sh
+mkdir -p ~/.local/bin && curl -fL https://github.com/AfonsoZhang/agy-sw/releases/latest/download/agy-sw -o ~/.local/bin/agy-sw && chmod 755 ~/.local/bin/agy-sw
+```
+
+Releases include `SHA256SUMS.txt`. On Windows, run the downloaded file with `py -3 agy-sw`.
+A package installation also supports `python -m agy_sw`.
+
+## Quick start
+
+Close running agy sessions. After signing in once in agy, run:
+
+```sh
+agy-sw save personal
+agy-sw login work --no-switch
+agy-sw ls
+agy-sw use work
+agy -c
+```
+
+During `login`, complete sign-in and exit the isolated agy session normally. After each switch, restart agy with `agy -c`. A running process can retain or rewrite the previous token. On shared accounts, never use `/logout` to switch. It can invalidate credentials other sessions depend on.
+
+| Command | Effect |
+|---|---|
+| `agy-sw`, `ls`, `list` | List snapshots. An asterisk marks the active identity. |
+| `current` | Identify the live account. |
+| `save [alias]`, `add [alias]` | Save or update the live account. |
+| `login [alias] [--no-switch]` | Sign in interactively and import the result. The flag keeps the current login active. |
+| `use TARGET`, `switch TARGET`, `agy-sw ALIAS` | Select an alias, account ID or unique email. Use the ID for ambiguous emails. |
+| `s`, `-`, `toggle` | Switch to the other account, or the previous one with three or more. |
+| `alias TARGET NAME` | Rename a snapshot. |
+| `rm TARGET`, `remove TARGET` | Remove the snapshot and keep the live login. |
+| `doctor` | Inspect backend, credential identities, store mode and running processes. |
+| `version`, `--version`, `-V` | Print the installed version. |
+
+Append `--json` to `ls`, `current` or `doctor`. Each command has `--help`.
+
+## Credential storage
+
+| Platform | Backend for gemini / antigravity |
+|---|---|
+| Linux / WSL | Secret Service through `secret-tool` with a session D-Bus. Headless installations use the token file. |
+| macOS | Keychain generic password via `security`. Reads legacy hex and base64 encodings. |
+| Windows | Generic Windows credential named `gemini:antigravity`, containing raw UTF-8. |
+
+The live file is `~/.gemini/antigravity-cli/antigravity-oauth-token`. A valid keyring entry takes precedence. Reads sync a refreshed credential into its saved snapshot. Switching and login back up an unregistered active account first. On macOS and Windows, oversized credentials are compacted. If still too large, the stale keyring entry is cleared and agy can read the file. GCP project and location follow the selected account.
+
+Snapshots contain **plaintext refresh tokens**. Keep the store private and out of shared folders and backups accessible to others. POSIX directories and files use modes 0700 and 0600. Windows relies on inherited profile ACLs. JWT claims are local, unverified identity hints. The switcher makes no network requests, queries no quota endpoints and preserves the installation ID.
+
+| Environment variable | Purpose |
+|---|---|
+| `AGY_SW_HOME` | Override the store (default `$XDG_CONFIG_HOME/agy-sw`, otherwise `~/.config/agy-sw`; Windows prefers `%APPDATA%\agy-sw`). |
+| `AGY_SW_AGY_DIR` | Override the live agy directory. |
+| `AGY_SW_AGY_BIN` | Select the official agy executable for login. |
+| `AGY_SW_NO_KEYRING=1` | Use only files. A separate agy process can still prefer its OS keyring. |
+| `AGY_SW_SKIP_PROC_CHECK=1` | Skip the running-process check. |
+
+Isolated login on macOS and Windows needs keyring access to restore the original entry on cancellation or `--no-switch`. External programs can modify credentials independently of the switcher's lock.
+
+## Develop
+
+Run `python -m unittest discover -s tests -v` and `ruff check src tests scripts`. Build the single-file edition with `python scripts/build_standalone.py`.
