@@ -14,6 +14,11 @@ def digest(value):
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def account_dedup_key(email, method, project):
+    email = email.strip().lower()
+    return (email, method, project) if email else None
+
+
 def claims(token):
     try:
         part = token.split(".")[1]
@@ -31,6 +36,11 @@ class Credential:
     method: str
     project: str
     region: str
+    has_sub: bool
+
+    @property
+    def dedup_key(self):
+        return account_dedup_key(self.email, self.method, self.project)
 
     @classmethod
     def parse(cls, raw):
@@ -50,7 +60,8 @@ class Credential:
             return None
         identity = claims(tokens.get("id_token") or data.get("id_token"))
         sub = identity.get("sub")
-        key = "sub:" + sub if isinstance(sub, str) and sub else "rt:" + digest(refresh)
+        has_sub = isinstance(sub, str) and bool(sub)
+        key = "sub:" + sub if has_sub else "rt:" + digest(refresh)
         method = data.get("auth_method", "consumer")
         project = data.get("project_id", "")
         region = data.get("region", "")
@@ -59,4 +70,6 @@ class Credential:
             return None
         if method == "gcp" and project:
             key += ":gcp:" + project
-        return cls(raw, "acct_" + digest(key)[:12], email, method, project, region)
+        return cls(
+            raw, "acct_" + digest(key)[:12], email, method, project, region, has_sub
+        )
