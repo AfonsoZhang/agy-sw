@@ -13,9 +13,11 @@ def build(path):
         "#!/usr/bin/env python3\n",
         *(f"# {line}\n" for line in license_text.splitlines()),
     ]
-    for name in ("__init__", "credential", "keyring_store", "store", "cli"):
+    for name in ("__init__", "credential", "keyring_store", "store", "updater", "cli"):
         module = ROOT / "src" / "agy_sw" / (name + ".py")
         source = module.read_text(encoding="utf-8")
+        if name == "__init__":
+            source = source.replace("__STANDALONE__ = False", "__STANDALONE__ = True")
         lines = source.splitlines(keepends=True)
         for node in ast.parse(source).body:
             if isinstance(node, ast.ImportFrom) and node.level:
