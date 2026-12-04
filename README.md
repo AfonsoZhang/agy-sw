@@ -4,7 +4,7 @@
 
 Keep multiple Antigravity CLI logins on one computer and switch without signing out.
 `agy-sw` is an independent, auditable Python 3.10+ tool with zero runtime dependencies.
-Switching works offline. Interactive sign-in runs Google's official `agy` client.
+All switching commands work offline. Only `agy-sw update` contacts GitHub Releases. Interactive sign-in runs Google's official `agy` client.
 
 ## Install
 
@@ -42,7 +42,9 @@ During `login`, complete sign-in and exit the isolated agy session normally. Aft
 |---|---|
 | `agy-sw`, `ls`, `list` | List snapshots. An asterisk marks the active identity. |
 | `current` | Identify the live account. |
-| `save [alias]`, `add [alias]` | Save or update the live account. |
+| `save [alias]`, `add [alias]` | Save the live account. A re-login with the same non-empty email, auth method and project replaces the old snapshot and keeps its alias by default. |
+| `dedup [--dry-run]` | Merge existing duplicates. Preview the kept and removed account IDs with `--dry-run`. |
+| `update [--check]` | Check for a release. Omit `--check` to install a standalone update verified against `SHA256SUMS.txt`, or show upgrade commands for a package install. |
 | `login [alias] [--no-switch]` | Sign in interactively and import the result. The flag keeps the current login active. |
 | `use TARGET`, `switch TARGET`, `agy-sw ALIAS` | Select an alias, account ID or unique email. Use the ID for ambiguous emails. |
 | `s`, `-`, `toggle` | Switch to the other account, or the previous one with three or more. |
@@ -51,7 +53,7 @@ During `login`, complete sign-in and exit the isolated agy session normally. Aft
 | `doctor` | Inspect backend, credential identities, store mode and running processes. |
 | `version`, `--version`, `-V` | Print the installed version. |
 
-Append `--json` to `ls`, `current` or `doctor`. Each command has `--help`.
+Append `--json` to `ls`, `current`, `doctor`, `dedup` or `update`. Each command has `--help`.
 
 ## Credential storage
 
@@ -63,7 +65,7 @@ Append `--json` to `ls`, `current` or `doctor`. Each command has `--help`.
 
 The live file is `~/.gemini/antigravity-cli/antigravity-oauth-token`. A valid keyring entry takes precedence. Reads sync a refreshed credential into its saved snapshot. Switching and login back up an unregistered active account first. On macOS and Windows, oversized credentials are compacted. If still too large, the stale keyring entry is cleared and agy can read the file. GCP project and location follow the selected account.
 
-Snapshots contain **plaintext refresh tokens**. Keep the store private and out of shared folders and backups accessible to others. POSIX directories and files use modes 0700 and 0600. Windows relies on inherited profile ACLs. JWT claims are local, unverified identity hints. The switcher makes no network requests, queries no quota endpoints and preserves the installation ID.
+Snapshots contain **plaintext refresh tokens**. Keep the store private and out of shared folders and backups accessible to others. POSIX directories and files use modes 0700 and 0600. Windows relies on inherited profile ACLs. JWT claims are local, unverified identity hints. Switching preserves the installation ID and never queries quota endpoints.
 
 | Environment variable | Purpose |
 |---|---|

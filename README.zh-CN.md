@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-在同一台电脑上保存多个 Antigravity CLI 登录，切换账号时无需退出登录。这个独立工具只使用 Python 3.10+ 标准库，源代码可审计，切换过程完全离线。交互登录由 Google 官方的 `agy` 完成。
+在同一台电脑上保存多个 Antigravity CLI 登录，切换账号时无需退出登录。这个独立工具只使用 Python 3.10+ 标准库，切换过程完全离线。只有 `agy-sw update` 会联网访问 GitHub Releases。交互登录由 Google 官方的 `agy` 完成。
 
 ## 安装
 
@@ -39,7 +39,9 @@ agy -c
 |---|---|
 | `agy-sw`、`ls`、`list` | 列出快照，星号表示当前账号 |
 | `current` | 显示当前账号 |
-| `save [alias]`、`add [alias]` | 保存或更新当前凭据 |
+| `save [alias]`、`add [alias]` | 保存当前凭据。重新登录时，若邮箱非空且邮箱、认证方式和项目均相同，自动替换旧快照，默认保留原别名 |
+| `dedup [--dry-run]` | 合并已有的重复账号。加上 `--dry-run` 可预览将保留和移除的账号 ID |
+| `update [--check]` | 检查新版本。省略 `--check` 时，单文件版按发布页的 `SHA256SUMS.txt` 校验后更新，包安装版显示升级命令 |
 | `login [alias] [--no-switch]` | 交互登录并导入账号，指定选项可保持原账号 |
 | `use TARGET`、`switch TARGET`、`agy-sw ALIAS` | 按别名、账号 ID 或唯一邮箱切换 |
 | `s`、`-`、`toggle` | 两个账号间切换，更多账号时返回上一个 |
@@ -48,7 +50,7 @@ agy -c
 | `doctor` | 检查凭据、存储目录权限和 agy 进程 |
 | `version`、`--version`、`-V` | 查看版本 |
 
-`ls`、`current` 和 `doctor` 支持 `--json`，各命令支持 `--help`。
+`ls`、`current`、`doctor`、`dedup` 和 `update` 支持 `--json`，各命令支持 `--help`。
 
 ## 存储与安全
 
