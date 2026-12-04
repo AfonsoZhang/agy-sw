@@ -15,6 +15,7 @@ from . import __version__
 from .credential import Credential, Problem
 from .keyring_store import KeyringError, WriteStatus
 from .store import Store, encoded, object_at, read_bytes
+from .updater import update
 
 
 def agy_binary():
@@ -87,7 +88,7 @@ def activate(store, key, imported=None, alias=None):
             "Warning: agy is running. Restart it with agy -c after switching.",
             file=sys.stderr,
         )
-    status = store.activate_account(key, imported, alias)
+    key, status = store.activate_account(key, imported, alias)
     print(f"Active account: {key} ({status.value})")
 
 
@@ -175,6 +176,8 @@ def parser():
         ("ls", ["list"], "List saved accounts (default)"),
         ("current", [], "Identify the active credential"),
         ("doctor", [], "Inspect local storage, keyring and agy processes"),
+        ("dedup", [], "Merge saved accounts with the same email, method and project"),
+        ("update", [], "Check GitHub Releases and update the standalone script"),
         ("save", ["add"], "Snapshot the active credential"),
         ("login", [], "Run interactive agy in an isolated home and import the login"),
         ("s", ["-", "toggle"], "Switch to the other or previous account"),
@@ -185,7 +188,7 @@ def parser():
     ]:
         q = cmds.add_parser(cmd, aliases=aliases, help=desc, description=desc)
         q.set_defaults(command=cmd)
-        if cmd in ("ls", "current", "doctor"):
+        if cmd in ("ls", "current", "doctor", "dedup", "update"):
             q.add_argument(
                 "--json", action="store_true", help="Print machine-readable JSON"
             )
@@ -201,6 +204,12 @@ def parser():
             q.add_argument("target")
         if cmd == "alias":
             q.add_argument("new_alias")
+        if cmd == "dedup":
+            q.add_argument("--dry-run", action="store_true", help="Preview merges")
+        if cmd == "update":
+            q.add_argument(
+                "--check", action="store_true", help="Only check for a newer version"
+            )
     return p, cmds.choices
 
 
@@ -225,6 +234,34 @@ def output(data, as_json):
             print(f"{key}: {value}")
 
 
+def show_update(result, as_json):
+    if as_json:
+        print(json.dumps(result))
+    elif result["status"] == "up_to_date":
+        print(f"Already up to date (agy-sw {result['current']}).")
+    elif result["status"] == "updated":
+        print(f"Updated agy-sw from {result['current']} to {result['latest']}.")
+    else:
+        print(
+            f"agy-sw {result['latest']} available (installed {result['current']}). {result['release_url']}"
+        )
+        if result["status"] == "manual":
+            print(
+                "Run the command for your installation:", *result["commands"], sep="\n"
+            )
+
+
+def show_dedup(result, as_json):
+    if as_json:
+        print(json.dumps(result))
+        return
+    suffix = " (dry-run)" if result["dry_run"] else ""
+    for group in result["groups"]:
+        print(f"Kept {group['kept']}, removed {', '.join(group['removed'])}{suffix}")
+    if not result["groups"]:
+        print("No duplicate accounts found." + suffix)
+
+
 def execute(args, store):
     cmd = args.command
     if cmd == "doctor":
@@ -233,7 +270,11 @@ def execute(args, store):
     with store.locked():
         if cmd == "login":
             return login(store, args.alias, args.no_switch)
-        current = store.current()
+        if cmd == "dedup":
+            return show_dedup(store.dedup(args.dry_run), args.json)
+        if cmd == "use":
+            return activate(store, store.resolve(args.target))
+        current = store.read_current() if cmd == "save" else store.current()
         if cmd == "ls":
             output(
                 [
@@ -266,9 +307,7 @@ def execute(args, store):
             activate(store, key)
         else:
             key = store.resolve(args.target)
-            if cmd == "use":
-                activate(store, key)
-            elif cmd == "rm":
+            if cmd == "rm":
                 store.remove(key)
                 print("Removed snapshot", key)
             elif cmd == "alias":
@@ -291,7 +330,10 @@ def main(argv=None):
         print("agy-sw", __version__)
         return 0
     try:
-        execute(args, Store())
+        if args.command == "update":
+            show_update(update(args.check), args.json)
+        else:
+            execute(args, Store())
     except Problem as exc:
         print(str(exc), file=sys.stderr)
         return 1
