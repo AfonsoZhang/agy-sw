@@ -83,9 +83,44 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self.file.read_bytes(), token("one", access_token="refreshed"))
         self.assertEqual(len(json.loads(self.command("ls", "--json"))), 1)
 
+    def test_ls_migrates_rotated_refresh_token_and_toggle_restores_it(self):
+        other = token("other")
+        self.file.write_bytes(other)
+        self.command("save", "other")
+
+        fields = {
+            "id_token_email": "me@example.test",
+            "refresh_token": "secret-refresh",
+        }
+        original = json.dumps(fields).encode()
+        self.file.write_bytes(original)
+        self.command("save", "me")
+        fields["refresh_token"] = "secret-refresh-rotated"
+        rotated = json.dumps(fields).encode()
+        self.file.write_bytes(rotated)
+
+        old_id = Credential.parse(original).id
+        new_id = Credential.parse(rotated).id
+        self.assertNotEqual(old_id, new_id)
+        rows = [line.split() for line in self.command("ls").splitlines()]
+        self.assertCountEqual(
+            rows,
+            [
+                ["*", new_id, "me", "me@example.test"],
+                [Credential.parse(other).id, "other", "other@example.test"],
+            ],
+        )
+        self.assertFalse((self.home / (old_id + ".json")).exists())
+        self.assertEqual((self.home / (new_id + ".json")).read_bytes(), rotated)
+
+        self.command("s")
+        self.assertEqual(self.file.read_bytes(), other)
+        self.command("s")
+        self.assertEqual(self.file.read_bytes(), rotated)
+
     def test_reserved_aliases(self):
         self.file.write_bytes(token())
-        names = "ls list current doctor save add login s toggle use switch alias rm remove version help"
+        names = "ls list current doctor dedup update save add login s toggle use switch alias rm remove version help"
         for name in names.split():
             with self.subTest(alias=name):
                 self.assertIn("reserved", self.command("save", name, code=1))
@@ -101,6 +136,173 @@ class CliTests(unittest.TestCase):
         self.command("use", "a")
         self.command("s")
         self.assertEqual(self.file.read_bytes(), token("c"))
+
+    def seed_legacy(self, entries, previous=None):
+        self.home.mkdir(exist_ok=True)
+        accounts = {}
+        for cred, alias in entries:
+            accounts[cred.id] = {
+                "email": cred.email,
+                "alias": alias,
+                "project": cred.project,
+            }
+            (self.home / (cred.id + ".json")).write_bytes(cred.raw)
+        data = {"accounts": accounts}
+        if previous:
+            data["previous"] = previous
+        self.registry = self.home / "registry.json"
+        self.registry.write_text(json.dumps(data))
+
+    def test_save_merges_relogin_and_inherits_alias(self):
+        first = Credential.parse(
+            token("", email="USER@example.test", refresh_token="old")
+        )
+        previous = Credential.parse(token("", email=first.email, refresh_token="older"))
+        self.seed_legacy([(first, "first"), (previous, "work")], previous.id)
+        for sub, args in [("", ()), ("stable", ("work",))]:
+            with self.subTest(sub=sub):
+                new = Credential.parse(
+                    token(sub, email=" user@example.test ", refresh_token="new")
+                )
+                self.file.write_bytes(new.raw)
+                self.command("save", *args)
+                data = json.loads(self.registry.read_bytes())
+                self.assertNotIn("previous", data)
+                self.assertEqual(
+                    data["accounts"],
+                    {
+                        new.id: {
+                            "email": new.email,
+                            "alias": "work",
+                            "method": "consumer",
+                            "project": "",
+                        }
+                    },
+                )
+                self.assertEqual(
+                    list(self.home.glob("acct_*.json")),
+                    [self.home / (new.id + ".json")],
+                )
+                self.assertEqual((self.home / (new.id + ".json")).read_bytes(), new.raw)
+
+    def test_save_inactive_merge_remaps_previous_and_rejects_unrelated_alias(self):
+        old = Credential.parse(token(""))
+        new = Credential.parse(token("stable", email=old.email))
+        active = Credential.parse(token("other"))
+        self.seed_legacy([(old, "work"), (new, "keep"), (active, "busy")], old.id)
+        self.file.write_bytes(active.raw)
+        self.assertIn("already in use", self.command("alias", new.id, "busy", code=1))
+        self.assertIn(old.id, json.loads(self.registry.read_bytes())["accounts"])
+        store = Store()
+        with store.locked():
+            store.save(new)
+        data = json.loads(self.registry.read_bytes())
+        self.assertEqual(data["previous"], new.id)
+        self.assertEqual(data["accounts"][new.id]["alias"], "keep")
+        self.command("s")
+        self.assertEqual(self.file.read_bytes(), new.raw)
+
+    def test_use_duplicate_after_live_id_changed(self):
+        old = Credential.parse(token("", email="work@example.test"))
+        new = Credential.parse(token("work"))
+        self.seed_legacy([(old, "work")])
+        self.file.write_bytes(new.raw)
+        self.assertIn(new.id, self.command("use", old.id))
+        self.assertEqual(self.file.read_bytes(), new.raw)
+        self.assertNotIn(old.id, json.loads(self.registry.read_bytes())["accounts"])
+
+    def test_dedup_priority_preview_and_apply(self):
+        # Each pair isolates one level of the winner ordering.
+        entries, expected = [], {}
+        for name in ("active", "valid", "sub", "mtime", "tie"):
+            email = name + "@example.test"
+            kept = Credential.parse(
+                token(
+                    "" if name in ("active", "valid") else name,
+                    email=email,
+                    refresh_token=name,
+                )
+            )
+            lost = Credential.parse(
+                token("" if name == "sub" else name + "-two", email=email.upper())
+            )
+            if name == "tie" and kept.id < lost.id:
+                kept, lost = lost, kept
+            entries.extend([(kept, ""), (lost, name)])
+            expected[name] = kept, lost
+        self.seed_legacy(entries, expected["valid"][1].id)
+        for name, (kept, lost) in expected.items():
+            for cred, time in [
+                (kept, 20 if name == "mtime" else 10),
+                (lost, 10 if name == "tie" else 15),
+            ]:
+                os.utime(self.home / (cred.id + ".json"), (time, time))
+        active = expected["active"][0]
+        self.file.write_bytes(active.raw)
+        (self.home / (active.id + ".json")).unlink()
+        (self.home / (expected["valid"][1].id + ".json")).write_bytes(token("wrong-id"))
+
+        def snapshots():
+            return {
+                p.name: (p.read_bytes(), p.stat().st_mtime_ns)
+                for p in self.home.glob("*.json")
+            }
+
+        before = snapshots()
+        preview = json.loads(self.command("dedup", "--dry-run", "--json"))
+        self.assertIn("(dry-run)", self.command("dedup", "--dry-run"))
+        self.assertEqual(before, snapshots())
+        self.assertEqual(preview["removed_count"], len(expected))
+        self.assertTrue(preview["dry_run"])
+        groups = [
+            {
+                "email": name + "@example.test",
+                "project": "",
+                "method": "consumer",
+                "kept": kept.id,
+                "removed": [lost.id],
+                "alias": name,
+            }
+            for name, (kept, lost) in sorted(expected.items())
+        ]
+        self.assertEqual(preview["groups"], groups)
+        self.assertEqual(
+            json.loads(self.command("dedup", "--json")), dict(preview, dry_run=False)
+        )
+        data = json.loads(self.registry.read_bytes())
+        self.assertEqual(data["previous"], expected["valid"][0].id)
+        for name, (kept, lost) in expected.items():
+            self.assertEqual(data["accounts"][kept.id]["alias"], name)
+            self.assertNotIn(lost.id, data["accounts"])
+            self.assertFalse((self.home / (lost.id + ".json")).exists())
+            self.assertEqual((self.home / (kept.id + ".json")).read_bytes(), kept.raw)
+        self.assertEqual(self.command("dedup").strip(), "No duplicate accounts found.")
+
+    def test_dedup_scopes_legacy_projects_and_clears_active_previous(self):
+        email = "shared@example.test"
+
+        def cred(sub, project="", method="consumer", address=email):
+            return Credential.parse(
+                token(sub, email=address, auth_method=method, project_id=project)
+            )
+
+        kept, lost = cred("a", "one", "gcp"), cred("b", "one", "gcp")
+        others = [
+            cred("other-project", "two", "gcp"),
+            cred("consumer"),
+            cred("other-method", "one"),
+            cred("blank", address=" "),
+            cred("empty", address=""),
+        ]
+        self.seed_legacy([(c, "") for c in [kept, lost, *others]], lost.id)
+        data = json.loads(self.registry.read_bytes())
+        data["accounts"][others[2].id]["method"] = "consumer"
+        self.registry.write_text(json.dumps(data))
+        self.file.write_bytes(kept.raw)
+        self.assertIn(f"Kept {kept.id}, removed {lost.id}", self.command("dedup"))
+        data = json.loads(self.registry.read_bytes())
+        self.assertNotIn("previous", data)
+        self.assertEqual(set(data["accounts"]), {c.id for c in [kept, *others]})
 
     def test_settings_and_permissions(self):
         mode = self.live.stat().st_mode

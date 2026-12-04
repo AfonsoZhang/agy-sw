@@ -20,6 +20,7 @@ class StandaloneTests(unittest.TestCase):
             ]
             subprocess.run(build, check=True)
             first = path.read_bytes()
+            self.assertIn(b"\n__STANDALONE__ = True\n", first)
             subprocess.run(build, check=True)
             self.assertEqual(first, path.read_bytes())
             env = dict(
@@ -29,10 +30,15 @@ class StandaloneTests(unittest.TestCase):
                 AGY_SW_NO_KEYRING="1",
             )
             for args, expected in [
-                (["--version"], "agy-sw 0.1.0"),
+                (["--version"], "agy-sw 0.2.0"),
                 (["ls", "--json"], "[]"),
             ]:
                 output = subprocess.check_output(
                     [sys.executable, "-I", str(path), *args], env=env, cwd=tmp
                 )
                 self.assertEqual(output.decode().strip(), expected)
+            for cmd, flag in [("update", "--check"), ("dedup", "--dry-run")]:
+                output = subprocess.check_output(
+                    [sys.executable, "-I", str(path), cmd, "--help"], env=env, cwd=tmp
+                )
+                self.assertIn(flag, output.decode())
