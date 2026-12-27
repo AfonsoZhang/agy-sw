@@ -120,7 +120,7 @@ class CliTests(unittest.TestCase):
 
     def test_reserved_aliases(self):
         self.file.write_bytes(token())
-        names = "ls list current doctor dedup update save add login s toggle use switch alias rm remove version help"
+        names = "ls list current doctor protect dedup update save add login s toggle use switch alias rm remove version help"
         for name in names.split():
             with self.subTest(alias=name):
                 self.assertIn("reserved", self.command("save", name, code=1))

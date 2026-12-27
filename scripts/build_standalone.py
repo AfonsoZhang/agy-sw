@@ -13,7 +13,15 @@ def build(path):
         "#!/usr/bin/env python3\n",
         *(f"# {line}\n" for line in license_text.splitlines()),
     ]
-    for name in ("__init__", "credential", "keyring_store", "store", "updater", "cli"):
+    for name in (
+        "__init__",
+        "credential",
+        "keyring_store",
+        "vault",
+        "store",
+        "updater",
+        "cli",
+    ):
         module = ROOT / "src" / "agy_sw" / (name + ".py")
         source = module.read_text(encoding="utf-8")
         if name == "__init__":

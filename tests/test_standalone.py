@@ -37,7 +37,11 @@ class StandaloneTests(unittest.TestCase):
                     [sys.executable, "-I", str(path), *args], env=env, cwd=tmp
                 )
                 self.assertEqual(output.decode().strip(), expected)
-            for cmd, flag in [("update", "--check"), ("dedup", "--dry-run")]:
+            for cmd, flag in [
+                ("update", "--check"),
+                ("dedup", "--dry-run"),
+                ("protect", "--dry-run"),
+            ]:
                 output = subprocess.check_output(
                     [sys.executable, "-I", str(path), cmd, "--help"], env=env, cwd=tmp
                 )

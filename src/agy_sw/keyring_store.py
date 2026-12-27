@@ -1,9 +1,11 @@
 """Wire formats used by go-keyring. Backend errors never include credential data."""
 
 import base64
+import copy
 import ctypes
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -80,6 +82,7 @@ class LinuxBackend(CommandBackend):
     timeout = 3
     silent_absence = True
     attrs = ("service", "gemini", "username", "antigravity")
+    label = "Password for 'antigravity' on 'gemini'"
 
     def __init__(self, program="secret-tool"):
         self.program = program
@@ -102,7 +105,7 @@ class LinuxBackend(CommandBackend):
 
     def set(self, raw):
         self.run(
-            ["store", "--label=Password for 'antigravity' on 'gemini'", *self.attrs],
+            ["store", "--label=" + self.label, *self.attrs],
             raw,
         )
         return WriteStatus.STORED if self.available else WriteStatus.FILE_ONLY
@@ -114,11 +117,13 @@ class LinuxBackend(CommandBackend):
 class MacBackend(CommandBackend):
     name = "macOS Keychain"
     program = "/usr/bin/security"
+    service = "gemini"
+    account = "antigravity"
     timeout = 5
 
     def get(self):
         raw = self.run(
-            ["find-generic-password", "-s", "gemini", "-wa", "antigravity"],
+            ["find-generic-password", "-s", self.service, "-wa", self.account],
             absent=(44,),
         )
         if raw is None:
@@ -133,10 +138,12 @@ class MacBackend(CommandBackend):
             raise KeyringError from None
         return raw
 
-    @staticmethod
-    def encoded_line(raw):
+    def encoded_line(self, raw):
         return (
-            b"add-generic-password -U -s 'gemini' -a 'antigravity' -w 'go-keyring-base64:"
+            f"add-generic-password -U -s '{self.service}' -a '{self.account}' ".encode(
+                "ascii"
+            )
+            + b"-w 'go-keyring-base64:"
             + base64.b64encode(raw)
             + b"'\n"
         )
@@ -163,7 +170,7 @@ class MacBackend(CommandBackend):
 
     def delete(self):
         self.run(
-            ["delete-generic-password", "-s", "gemini", "-a", "antigravity"],
+            ["delete-generic-password", "-s", self.service, "-a", self.account],
             absent=(44,),
         )
 
@@ -194,6 +201,7 @@ class WindowsBackend(KeyringBackend):
     name = "Windows Credential Manager"
     available = True
     target = "gemini:antigravity"
+    username = "antigravity"
 
     def __init__(self):
         api = ctypes.WinDLL("advapi32", use_last_error=True)
@@ -231,7 +239,7 @@ class WindowsBackend(KeyringBackend):
         entry = WinCredential(
             Type=CRED_TYPE_GENERIC,
             TargetName=self.target,
-            UserName="antigravity",
+            UserName=self.username,
             Persist=CRED_PERSIST_LOCAL_MACHINE,
             CredentialBlob=blob,
             CredentialBlobSize=len(raw),
@@ -262,3 +270,23 @@ def select_backend():
             except OSError:
                 pass
     return KeyringBackend()
+
+
+def snapshot_backend(live, slot):
+    """Use a separate namespace. Only generated ASCII slot IDs reach the OS."""
+    if not live.available or not re.fullmatch(r"[a-f0-9]{32}-[0-9]{2}", slot):
+        raise KeyringError
+    backend = copy.copy(live)
+    service = "agy-sw.snapshot.v1"
+    if isinstance(backend, LinuxBackend):
+        backend.attrs = ("service", service, "username", slot)
+        backend.label = "agy-sw saved account"
+    elif isinstance(backend, MacBackend):
+        backend.service = service
+        backend.account = slot
+    elif isinstance(backend, WindowsBackend):
+        backend.target = service + ":" + slot
+        backend.username = slot
+    else:
+        raise KeyringError
+    return backend

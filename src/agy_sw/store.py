@@ -4,11 +4,22 @@ import json
 import os
 import re
 import tempfile
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
 from .credential import Credential, Problem, account_dedup_key
 from .keyring_store import KeyringError, select_backend
+from .vault import (
+    VAULT_KEY,
+    check_vault_access,
+    erase_protected,
+    plan_entry,
+    read_protected,
+    snapshot_parts,
+    validate_refs,
+    write_protected,
+)
 
 RESERVED_ALIASES = frozenset(
     [
@@ -16,6 +27,7 @@ RESERVED_ALIASES = frozenset(
         "list",
         "current",
         "doctor",
+        "protect",
         "dedup",
         "update",
         "save",
@@ -99,10 +111,11 @@ class Store:
         self.token = self.live / "antigravity-oauth-token"
         self.settings = self.live / "settings.json"
         self.registry = self.home / "registry.json"
+        self.journal = self.home / "snapshot-pending.json"
         self.backend = select_backend()
 
     @contextmanager
-    def locked(self):
+    def locked(self, *, recovering=False):
         self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
         if os.name == "posix":
             self.home.chmod(0o700)
@@ -134,6 +147,16 @@ class Store:
                 for key, row in self.accounts.items()
             ):
                 raise Problem("Invalid account registry.")
+            if VAULT_KEY in self.data:
+                refs = validate_refs(self.data[VAULT_KEY])
+                if set(refs) != set(self.accounts):
+                    raise Problem("Snapshot references and registry disagree.")
+                if not recovering and any(self.home.glob("acct_*.json")):
+                    raise Problem(
+                        "Unexpected plaintext snapshot files. Run 'agy-sw protect'."
+                    )
+            if self.journal.exists() and not recovering:
+                raise Problem("Snapshot cleanup pending. Retry 'agy-sw protect'.")
             yield
 
     def persist(self):
@@ -141,6 +164,123 @@ class Store:
 
     def snapshot(self, key):
         return self.home / (key + ".json")
+
+    def read_snapshot(self, key):
+        if VAULT_KEY not in self.data:
+            return read_bytes(self.snapshot(key))
+        entry = self.data[VAULT_KEY].get(key)
+        if entry is None:
+            return None
+        return read_protected(self.backend, key, entry)
+
+    def _finish_snapshots(self):
+        """Resolve an interrupted write from the registry's atomic commit point."""
+        plan = object_at(self.journal)
+        if set(plan) != {"before", "after"}:
+            raise Problem("Invalid snapshot journal.")
+        before = plan["before"]
+        if before is not None:
+            validate_refs(before)
+        after = validate_refs(plan["after"])
+        disk = object_at(self.registry)
+        active = disk.get(VAULT_KEY)
+        if active == after:
+            # Verify replacements again before deleting any older copies.
+            for key, entry in after.items():
+                if (before or {}).get(key) != entry:
+                    raw = read_protected(self.backend, key, entry)
+                    if before is None:
+                        path = self.snapshot(key)
+                        old = read_bytes(path)
+                        if old is not None:
+                            if path.is_symlink() or old != raw:
+                                raise Problem(
+                                    "Original snapshot changed during migration."
+                                )
+                            path.unlink()
+            obsolete = before or {}
+        elif active == before:
+            obsolete = after
+        else:
+            raise Problem("Snapshot registry changed during recovery.")
+        keep = {e["ref"] for e in (active or {}).values()}
+        for entry in obsolete.values():
+            if entry["ref"] not in keep:
+                erase_protected(self.backend, entry)
+        self.journal.unlink()
+
+    def _commit_snapshots(self, updates):
+        before = self.data.get(VAULT_KEY)
+        after = {k: e for k, e in (before or {}).items() if k in self.accounts}
+        for key, raw in updates.items():
+            mtime = (
+                self.snapshot(key).stat().st_mtime_ns
+                if before is None
+                else time.time_ns()
+            )
+            after[key] = plan_entry(self.backend, key, raw, mtime)
+        validate_refs(after)
+        if set(after) != set(self.accounts):
+            raise Problem("Missing protected snapshot reference.")
+        if before == after:
+            self.persist()
+            return
+        # Record only random references. Even a hard stop can be retried without
+        # guessing which generation won or deleting a still-live slot.
+        atomic_write(self.journal, encoded({"before": before, "after": after}))
+        try:
+            for key, raw in updates.items():
+                write_protected(self.backend, key, after[key], raw)
+            if before is None and any(
+                read_bytes(self.snapshot(key)) != raw for key, raw in updates.items()
+            ):
+                raise Problem("Original snapshot changed during migration.")
+            self.data[VAULT_KEY] = after
+            self.persist()
+        finally:
+            try:
+                self._finish_snapshots()
+            except (OSError, KeyringError, Problem):
+                raise Problem(
+                    "Snapshot cleanup pending. Check files and keyring access, "
+                    "then retry 'agy-sw protect'."
+                ) from None
+
+    def protect(self, dry_run=False):
+        if self.journal.exists():
+            if dry_run:
+                return {"dry_run": True, "cleanup_pending": True}
+            self._finish_snapshots()
+        protected = VAULT_KEY in self.data
+        if not (protected or dry_run) and any(
+            row["alias"] == "protect" for row in self.accounts.values()
+        ):
+            raise Problem(
+                "An existing alias is named 'protect'. Rename it with "
+                "'agy-sw alias ID NEW_NAME' before migrating."
+            )
+        expected = set() if protected else {self.snapshot(k) for k in self.accounts}
+        found = set(self.home.glob("acct_*.json"))
+        if found != expected or any(p.is_symlink() for p in found):
+            raise Problem("Unexpected or missing snapshot files. Check the store.")
+        if not self.backend.available:
+            raise Problem("Protected snapshots require an available OS keyring.")
+        if not self.accounts or (dry_run and not protected):
+            check_vault_access(self.backend)
+        updates = {}
+        for key in self.accounts:
+            raw = self.read_snapshot(key)
+            if not protected:
+                snapshot_parts(key, raw)
+                updates[key] = raw
+        if not dry_run and not protected:
+            self._commit_snapshots(updates)
+        return {
+            "dry_run": dry_run,
+            "accounts": len(self.accounts),
+            "to_migrate" if dry_run else "migrated": len(updates),
+            "storage": "keyring" if protected or not dry_run else "file",
+        }
 
     def _merge_rows(self, kept, removed, active):
         for key in removed:
@@ -151,7 +291,11 @@ class Store:
             else:
                 self.data["previous"] = kept
 
-    def _persist_merge(self, removed):
+    def _persist_merge(self, removed, updates):
+        if VAULT_KEY in self.data:
+            return self._commit_snapshots(updates)
+        for key, raw in updates.items():
+            atomic_write(self.snapshot(key), raw)
         self.persist()
         for key in removed:
             self.snapshot(key).unlink(missing_ok=True)
@@ -195,21 +339,25 @@ class Store:
             "method": cred.method,
         }
         current = self.read_current() if previous in removed else None
-        path = self.snapshot(cred.id)
-        if read_bytes(path) != cred.raw:
-            atomic_write(path, cred.raw)
-        if removed or self.accounts.get(cred.id) != row:
+        updates = {}
+        if self.read_snapshot(cred.id) != cred.raw:
+            updates[cred.id] = cred.raw
+        if removed or updates or self.accounts.get(cred.id) != row:
             self.accounts[cred.id] = row
             self._merge_rows(cred.id, removed, current.id if current else None)
-            self._persist_merge(removed)
+            self._persist_merge(removed, updates)
 
     def _snapshot_rank(self, key, active):
-        path = self.snapshot(key)
-        try:
-            mtime = path.stat().st_mtime_ns
-            cred = Credential.parse(path.read_bytes())
-        except FileNotFoundError:
-            mtime, cred = float("-inf"), None
+        if VAULT_KEY in self.data:
+            mtime = self.data[VAULT_KEY][key]["mtime_ns"]
+            cred = Credential.parse(self.read_snapshot(key))
+        else:
+            path = self.snapshot(key)
+            try:
+                mtime = path.stat().st_mtime_ns
+                cred = Credential.parse(path.read_bytes())
+            except FileNotFoundError:
+                mtime, cred = float("-inf"), None
         valid = cred is not None and cred.id == key
         return key == active, valid, valid and cred.has_sub, mtime, key
 
@@ -224,6 +372,7 @@ class Store:
 
         groups = []
         removed_keys = []
+        updates = {}
         for (email, method, project), keys in sorted(by_identity.items()):
             if len(keys) < 2:
                 continue
@@ -242,12 +391,12 @@ class Store:
             )
             removed_keys.extend(removed)
             if not dry_run:
-                if kept == active and read_bytes(self.snapshot(kept)) != current.raw:
-                    atomic_write(self.snapshot(kept), current.raw)
+                if kept == active and self.read_snapshot(kept) != current.raw:
+                    updates[kept] = current.raw
                 self.accounts[kept]["alias"] = alias
                 self._merge_rows(kept, removed, active)
         if removed_keys and not dry_run:
-            self._persist_merge(removed_keys)
+            self._persist_merge(removed_keys, updates)
         return {
             "dry_run": dry_run,
             "groups": groups,
@@ -305,7 +454,7 @@ class Store:
         elif was_saved and key not in self.accounts and old:
             # Backing up the live login just merged the selected duplicate into it.
             key = old.id
-        cred = Credential.parse(read_bytes(self.snapshot(key)))
+        cred = Credential.parse(self.read_snapshot(key))
         if not cred or cred.id != key:
             raise Problem("Missing or invalid account snapshot.")
         settings = object_at(self.settings)
@@ -340,8 +489,9 @@ class Store:
         return key, status
 
     def remove(self, key):
+        if VAULT_KEY in self.data:
+            self.read_snapshot(key)
         del self.accounts[key]
         if self.data.get("previous") == key:
             self.data.pop("previous")
-        self.persist()
-        self.snapshot(key).unlink(missing_ok=True)
+        self._persist_merge([key], {})

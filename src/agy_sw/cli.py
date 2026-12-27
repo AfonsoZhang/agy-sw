@@ -16,6 +16,7 @@ from .credential import Credential, Problem
 from .keyring_store import KeyringError, WriteStatus
 from .store import Store, encoded, object_at, read_bytes
 from .updater import update
+from .vault import VAULT_KEY
 
 
 def agy_binary():
@@ -61,7 +62,14 @@ def doctor(store):
     file = read_bytes(store.token)
     a, b = Credential.parse(file), Credential.parse(raw)
     exists = store.home.is_dir()
+    try:
+        protected = VAULT_KEY in object_at(store.registry)
+        storage = "keyring" if protected else "file"
+    except (Problem, OSError):
+        storage = "unknown"
     return {
+        "snapshot_storage": storage,
+        "snapshot_cleanup_pending": store.journal.exists(),
         "agy_binary": agy_binary(),
         "backend": store.backend.name,
         "keyring_available": store.backend.available and not error,
@@ -176,6 +184,7 @@ def parser():
         ("ls", ["list"], "List saved accounts (default)"),
         ("current", [], "Identify the active credential"),
         ("doctor", [], "Inspect local storage, keyring and agy processes"),
+        ("protect", [], "Migrate or verify saved snapshots in the OS keyring"),
         ("dedup", [], "Merge saved accounts with the same email, method and project"),
         ("update", [], "Check GitHub Releases and update the standalone script"),
         ("save", ["add"], "Snapshot the active credential"),
@@ -188,7 +197,7 @@ def parser():
     ]:
         q = cmds.add_parser(cmd, aliases=aliases, help=desc, description=desc)
         q.set_defaults(command=cmd)
-        if cmd in ("ls", "current", "doctor", "dedup", "update"):
+        if cmd in ("ls", "current", "doctor", "dedup", "protect", "update"):
             q.add_argument(
                 "--json", action="store_true", help="Print machine-readable JSON"
             )
@@ -204,6 +213,12 @@ def parser():
             q.add_argument("target")
         if cmd == "alias":
             q.add_argument("new_alias")
+        if cmd == "protect":
+            q.add_argument(
+                "--dry-run",
+                action="store_true",
+                help="Check snapshots without migrating",
+            )
         if cmd == "dedup":
             q.add_argument("--dry-run", action="store_true", help="Preview merges")
         if cmd == "update":
@@ -267,7 +282,9 @@ def execute(args, store):
     if cmd == "doctor":
         output(doctor(store), args.json)
         return
-    with store.locked():
+    with store.locked(recovering=cmd == "protect"):
+        if cmd == "protect":
+            return output(store.protect(args.dry_run), args.json)
         if cmd == "login":
             return login(store, args.alias, args.no_switch)
         if cmd == "dedup":
@@ -311,7 +328,7 @@ def execute(args, store):
                 store.remove(key)
                 print("Removed snapshot", key)
             elif cmd == "alias":
-                cred = Credential.parse(read_bytes(store.snapshot(key)))
+                cred = Credential.parse(store.read_snapshot(key))
                 if not cred or cred.id != key:
                     raise Problem("Invalid account snapshot.")
                 store.save(cred, args.new_alias)

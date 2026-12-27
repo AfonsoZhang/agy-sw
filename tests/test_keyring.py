@@ -110,3 +110,68 @@ class KeyringTests(unittest.TestCase):
         self.assertEqual(written, [raw, b"{}"])
         self.assertEqual(backend.set(raw + b"x"), ks.WriteStatus.OVERFLOW)
         backend.api.CredDeleteW.assert_called_once_with("gemini:antigravity", 1, 0)
+
+
+class SnapshotBackendTests(unittest.TestCase):
+    name = "a" * 32 + "-01"
+    service = "agy-sw.snapshot.v1"
+
+    @patch.object(ks.subprocess, "run")
+    def test_linux_secret_service_stays_separate_and_uses_stdin(self, run):
+        live = ks.LinuxBackend("/private/secret-tool")
+        slot = ks.snapshot_backend(live, self.name)
+        run.return_value = subprocess.CompletedProcess([], 0, stdout=b"opaque")
+        self.assertEqual(slot.set(b"opaque"), ks.WriteStatus.STORED)
+        self.assertEqual(slot.get(), b"opaque")
+        slot.delete()
+        self.assertEqual(run.call_args_list[0].kwargs["input"], b"opaque")
+        for call in run.call_args_list:
+            command = call.args[0]
+            self.assertEqual(
+                command[-4:], ["service", self.service, "username", self.name]
+            )
+            self.assertNotIn("opaque", " ".join(command))
+        self.assertEqual(live.attrs, ("service", "gemini", "username", "antigravity"))
+
+    def test_mac_interactive_commands_are_isolated_and_bounded(self):
+        live = ks.MacBackend()
+        slot = ks.snapshot_backend(live, self.name)
+        payload = b"v" * 2048
+        result = b"go-keyring-base64:" + base64.b64encode(payload)
+        with patch.object(slot, "run", side_effect=[b"", result, b""]) as run:
+            self.assertEqual(slot.set(payload), ks.WriteStatus.STORED)
+            slot.delete()
+        call, lookup, delete = run.call_args_list
+        self.assertEqual(call.args[0], ["-i"])
+        self.assertLessEqual(len(call.args[1]), 4095)
+        self.assertIn(self.service.encode(), call.args[1])
+        self.assertIn(self.name.encode(), call.args[1])
+        for command in (lookup, delete):
+            self.assertIn(self.service, command.args[0])
+            self.assertIn(self.name, command.args[0])
+        self.assertEqual((live.service, live.account), ("gemini", "antigravity"))
+
+    def test_windows_target_and_username_are_isolated(self):
+        live = ks.WindowsBackend.__new__(ks.WindowsBackend)
+        live.api = Mock()
+        slot = ks.snapshot_backend(live, self.name)
+        target = self.service + ":" + self.name
+
+        def write(ptr, flags):
+            entry = ctypes.cast(ptr, ctypes.POINTER(ks.WinCredential)).contents
+            self.assertEqual((entry.TargetName, entry.UserName), (target, self.name))
+            self.assertEqual(entry.CredentialBlobSize, 2048)
+            return True
+
+        live.api.CredWriteW.side_effect = write
+        self.assertEqual(slot.set(b"z" * 2048), ks.WriteStatus.STORED)
+        slot.delete()
+        live.api.CredDeleteW.assert_called_once_with(target, 1, 0)
+        self.assertEqual(live.target, "gemini:antigravity")
+
+    def test_bad_or_unavailable_slot_is_rejected(self):
+        for name in ("gemini:antigravity", "a" * 32 + "'\n", self.name + "\n"):
+            with self.assertRaises(ks.KeyringError):
+                ks.snapshot_backend(ks.MacBackend(), name)
+        with self.assertRaises(ks.KeyringError):
+            ks.snapshot_backend(ks.KeyringBackend(), self.name)
