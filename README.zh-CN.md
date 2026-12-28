@@ -65,7 +65,7 @@ agy -c
 
 ### 保护已保存的账号
 
-默认的文件快照含**明文刷新令牌**。先退出 agy，确认源码安装版能运行 `agy-sw protect --help`。已发布的 0.2.0 版没有这项功能。若旧账号别名恰好是 `protect`，请先用 `agy-sw alias TARGET NEW_NAME` 改名。
+默认的文件快照含**明文刷新令牌**。从 0.3.0 起可以手动开启保护。升级不会自动迁移已有快照。迁移前请用 `agy-sw --version` 确认版本并退出 agy。若旧账号别名恰好是 `protect`，请先用 `agy-sw alias TARGET NEW_NAME` 改名。
 
 ```sh
 agy-sw protect --dry-run --json

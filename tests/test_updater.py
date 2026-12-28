@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from agy_sw import cli, updater
+from agy_sw import __version__, cli, updater
 from agy_sw.credential import Problem
 
 
@@ -96,12 +96,12 @@ class UpdateTests(unittest.TestCase):
         return stream.getvalue()
 
     def test_current_or_older_release(self):
-        for tag in ("v0.2.0", "0.1.99"):
+        for tag in (f"v{__version__}", "0.2.0"):
             self.release["tag_name"] = tag
             self.assertEqual(
-                self.command().strip(), "Already up to date (agy-sw 0.2.0)."
+                self.command().strip(), f"Already up to date (agy-sw {__version__})."
             )
-        self.assertEqual(self.requests, [("/latest", "agy-sw/0.2.0")] * 2)
+        self.assertEqual(self.requests, [("/latest", f"agy-sw/{__version__}")] * 2)
         self.assertEqual(self.target.read_bytes(), b"original")
 
     def test_check_and_package_mode(self):
@@ -111,7 +111,7 @@ class UpdateTests(unittest.TestCase):
             result,
             {
                 "status": "available",
-                "current": "0.2.0",
+                "current": __version__,
                 "latest": "0.10.0",
                 "release_url": self.release["html_url"],
             },
@@ -127,7 +127,7 @@ class UpdateTests(unittest.TestCase):
             ],
         )
         self.assertEqual(result["release_url"], self.release["html_url"])
-        self.assertEqual(self.requests, [("/latest", "agy-sw/0.2.0")] * 2)
+        self.assertEqual(self.requests, [("/latest", f"agy-sw/{__version__}")] * 2)
         self.assertEqual(self.target.read_bytes(), b"original")
 
     def test_standalone_atomic_update(self):

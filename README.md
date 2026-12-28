@@ -68,7 +68,7 @@ The live file is `~/.gemini/antigravity-cli/antigravity-oauth-token`. A valid ke
 
 ### Protect saved snapshots
 
-By default, saved files contain **plaintext refresh tokens**. Use a checkout with `agy-sw protect --help` available. Release 0.2.0 predates this command. Close agy first. If your old alias is `protect`, rename it with `agy-sw alias TARGET NEW_NAME` before migrating.
+By default, saved files contain **plaintext refresh tokens**. Version 0.3.0 adds optional protection. Upgrading alone leaves your snapshots in place. Check `agy-sw --version` and close agy before migrating. If you used `protect` as an alias, rename it with `agy-sw alias TARGET NEW_NAME` first.
 
 ```sh
 agy-sw protect --dry-run --json

@@ -6,6 +6,8 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+from agy_sw import __version__
 
 
 class StandaloneTests(unittest.TestCase):
@@ -30,7 +32,7 @@ class StandaloneTests(unittest.TestCase):
                 AGY_SW_NO_KEYRING="1",
             )
             for args, expected in [
-                (["--version"], "agy-sw 0.2.0"),
+                (["--version"], f"agy-sw {__version__}"),
                 (["ls", "--json"], "[]"),
             ]:
                 output = subprocess.check_output(
